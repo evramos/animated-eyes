@@ -5,6 +5,9 @@ def smoothstep(t: float) -> float:
     """Smooth ease-in/out: velocity=0 at t=0 and t=1."""
     return 3*t*t - 2*t*t*t
 
+def ease(current: float, target: float, rate: float = 0.25) -> float:
+    """Move current toward target by a fixed fraction of the remaining gap."""
+    return current + (target - current) * rate
 
 @dataclass
 class Point:

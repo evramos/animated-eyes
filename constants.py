@@ -2,29 +2,30 @@ from enum import Enum, auto
 from typing import Final
 
 # Defines all constants and configuration options for the eye control system.
-DEBUG_MOVEMENT:  Final = False
-DEBUG_SENSOR:    Final = False  # Print BNO055 samples to stdout at ~1 Hz while polling
-KEYFRAME_STEP:   Final = False  # Space bar steps one keyframe at a time (SCRIPTED mode only)
+DEBUG_MOVEMENT:      Final = False
+DEBUG_SENSOR:        Final = False  # Print BNO055 samples to stdout at ~1 Hz while polling
+KEYFRAME_STEP:       Final = False  # Space bar steps one keyframe at a time (SCRIPTED mode only)
 
 # ── Eye Motion Configuration ──────────────────────────────────────────────────────────────────────────────────────────
-TARGET_FPS:      Final = 60
-AUTO_BLINK:      Final = True  # Eyes blink autonomously
-CRAZY_EYES:      Final = False # Each eye moves in different directions
-MIRROR_LIDS:     Final = True  # Right eyelid controls mirror left; False = independent (channels 3 & 4)
-EYELID_TRACKING: Final = True  # Eyelid tracks pupil
-ROTATE_EYES:     Final = False # Set True when running on hardware
-ROTATE_DEGREES:  Final = 180   # Screen rotation in degrees
+TARGET_FPS:          Final = 60
+AUTO_BLINK:          Final = True  # Eyes blink autonomously
+CRAZY_EYES:          Final = False # Each eye moves in different directions
+MIRROR_LIDS:         Final = True  # Right eyelid controls mirror left; False = independent (channels 3 & 4)
+EYELID_TRACKING:     Final = True  # Eyelid tracks pupil
+EXPRESSION_TRACKING: Final = 0.5  # How much lids follow gaze during an expression (0 = fixed, 1 = same as normal)
+ROTATE_EYES:         Final = False # Set True when running on hardware
+ROTATE_DEGREES:      Final = 180   # Screen rotation in degrees
 
 # ── Analog Input Configuration (Requires Snake Eyes Bonnet) ───────────────────────────────────────────────────────────
-PUPIL_IN:        Final = -1    # Pupil control (-1 = auto)
-JOYSTICK_X_IN:   Final = -1    # Eye horizontal position (-1 = auto)
-JOYSTICK_Y_IN:   Final = -1    # Eye vertical position (-1 = auto)
-PUPIL_SMOOTH:    Final = 16    # Filter input from PUPIL_IN if > 0
+PUPIL_IN:            Final = -1    # Pupil control (-1 = auto)
+JOYSTICK_X_IN:       Final = -1    # Eye horizontal position (-1 = auto)
+JOYSTICK_Y_IN:       Final = -1    # Eye vertical position (-1 = auto)
+PUPIL_SMOOTH:        Final = 16    # Filter input from PUPIL_IN if > 0
 
 # ── GPIO Pin Assignments ──────────────────────────────────────────────────────────────────────────────────────────────
-WINK_L_PIN:      Final = 22    # Left eye wink button
-BLINK_PIN:       Final = 23    # Blink button (both eyes)
-WINK_R_PIN:      Final = 24    # Right eye wink button
+WINK_L_PIN:          Final = 22    # Left eye wink button
+BLINK_PIN:           Final = 23    # Blink button (both eyes)
+WINK_R_PIN:          Final = 24    # Right eye wink button
 
 # ── Control Modes ─────────────────────────────────────────────────────────────────────────────────────────────────────
 class ControlMode(Enum):

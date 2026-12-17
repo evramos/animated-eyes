@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Patterns used for both rsync excludes and single-file guard. Use trailing / for directories (rsync skips the dir entirely).
 DEPLOY_EXCLUDED=(
     ".idea/" ".git/" ".claude/" ".gitignore" ".DS_Store" "*.md"
-    "venv/" ".venv*/" "notes/" "mock/" "deploy.sh"
+    "venv*/" ".venv*/" "notes/" "mock/" "deploy.sh"
     "*.pyc" "__pycache__/" "*.egg-info/"
     "LICENSE"
 )
@@ -31,6 +31,10 @@ for _pattern in "${DEPLOY_EXCLUDED[@]}"; do
 done
 unset _pattern
 
+# Fail fast if the Pi is unreachable instead of waiting on the OS TCP timeout
+SSH_OPTS=(-o ConnectTimeout=10)
+RSYNC_SSH="ssh ${SSH_OPTS[*]}"
+
 # Changed .c files from the last dir_diff run; populated for full deploy compile step
 CHANGED_C_FILES=()
 # Changed .service files from the last dir_diff run; installed to /etc/systemd/system/
@@ -40,7 +44,7 @@ compile_c() {
     local f="$1"
     local binary="${REMOTE_DIR}/${f%.c}"
     echo "→ Compiling ${f} on ${REMOTE}..."
-    ssh "${REMOTE}" "sudo gcc -O2 -o '${binary}' '${REMOTE_DIR}/${f}' -lpthread -lm -lX11 -lXext"
+    ssh "${SSH_OPTS[@]}" "${REMOTE}" "sudo gcc -O2 -o '${binary}' '${REMOTE_DIR}/${f}' -lpthread -lm -lX11 -lXext"
     echo "✓ Compiled → ${binary}"
 }
 
@@ -49,7 +53,7 @@ install_service() {
     local filename
     filename="$(basename "$f")"
     echo "→ Installing ${filename} to /etc/systemd/system/..."
-    ssh "${REMOTE}" "sudo cp '${REMOTE_DIR}/${f}' '/etc/systemd/system/${filename}'"
+    ssh "${SSH_OPTS[@]}" "${REMOTE}" "sudo cp '${REMOTE_DIR}/${f}' '/etc/systemd/system/${filename}'"
     echo "✓ Installed /etc/systemd/system/${filename}"
 }
 
@@ -64,9 +68,17 @@ dir_diff() {
     CHANGED_SERVICE_FILES=()
 
     # ── Step 1: rsync dry-run for all non-service files ───────────────────────
-    local rsync_changed
-    rsync_changed=$(rsync -n --checksum --itemize-changes -azO "${RSYNC_EXCLUDES[@]}" "${SCRIPT_DIR}/" \
-        "${REMOTE}:${REMOTE_DIR}/" 2>/dev/null | grep '^[<>]' | awk '{print $2}' || true)
+    printf '  [1/3] rsync dry-run...'
+    local rsync_output rsync_changed rsync_status=0
+    rsync_output=$(rsync -n --checksum --itemize-changes -azO -e "${RSYNC_SSH}" "${RSYNC_EXCLUDES[@]}" "${SCRIPT_DIR}/" \
+        "${REMOTE}:${REMOTE_DIR}/") || rsync_status=$?
+    # Exit explicitly: set -e is ignored here because dir_diff runs as an `if` condition
+    if [[ "$rsync_status" -ne 0 ]]; then
+        echo ""
+        echo "✗ rsync dry-run failed (exit ${rsync_status}) — could not compare with ${REMOTE}" >&2
+        exit 1
+    fi
+    rsync_changed=$(printf '%s\n' "$rsync_output" | grep '^[<>]' | awk '{print $2}' || true)
 
     local files=()
     while IFS= read -r f; do
@@ -74,6 +86,7 @@ dir_diff() {
         files+=("$f")
         [[ "$f" == *.c ]] && CHANGED_C_FILES+=("$f")
     done <<< "$rsync_changed"
+    echo " ${#files[@]} changed"
 
     # ── Step 2: check service files against /etc/systemd/system/ (authoritative) ─
     # One SSH call fetches all system hashes at once.
@@ -91,9 +104,10 @@ dir_diff() {
 
     local sys_hashes=()
     if [[ -n "$svc_hash_script" ]]; then
+        echo "  [2/3] Checking ${#local_svcs[@]} service files against /etc/systemd/system..."
         while IFS= read -r h; do
             sys_hashes+=("$h")
-        done < <(ssh "${REMOTE}" "${svc_hash_script}" 2>/dev/null || true)
+        done < <(ssh "${SSH_OPTS[@]}" "${REMOTE}" "${svc_hash_script}" || true)
     fi
 
     for i in "${!local_svcs[@]}"; do
@@ -130,10 +144,11 @@ dir_diff() {
         remote_script+="else printf '%s|(new)|(new)\n' '${f}'; fi; "
     done
 
+    printf '  [3/3] Fetching remote hashes for %d files...' "${#files[@]}"
     local remote_lines=()
     while IFS= read -r line; do
         [[ -n "$line" ]] && remote_lines+=("$line")
-    done < <(ssh "${REMOTE}" "${remote_script}" 2>/dev/null || true)
+    done < <(ssh "${SSH_OPTS[@]}" "${REMOTE}" "${remote_script}" || true)
 
     local rows=()
     rows+=("file"$'\t'"local sha256"$'\t'"remote sha256"$'\t'"local date"$'\t'"remote date")
@@ -142,6 +157,7 @@ dir_diff() {
     for i in "${!files[@]}"; do
         local f="${files[$i]}"
         local lhash ldate rhash rdate
+        printf '\r\033[K  [3/3] Hashing %d/%d: %s' "$((i + 1))" "${#files[@]}" "$f"
         lhash=$(shasum -a 256 "${SCRIPT_DIR}/${f}" | awk '{print $1}' | cut -c1-12)
         ldate=$(stat -f "%Sm" -t "%Y-%m-%d %H:%M" "${SCRIPT_DIR}/${f}")
 
@@ -152,6 +168,7 @@ dir_diff() {
 
         rows+=("${f}"$'\t'"${lhash}"$'\t'"${rhash}"$'\t'"${ldate}"$'\t'"${rdate}")
     done
+    printf '\r\033[K  [3/3] Hashed %d files\n' "${#files[@]}"
 
     echo ""
     printf '%s\n' "${rows[@]}" | column -t -s $'\t'
@@ -165,7 +182,7 @@ if dir_diff; then
     confirm || { echo "Cancelled."; exit 0; }
 
     echo "→ Deploying to ${REMOTE}:${REMOTE_DIR} ..."
-    rsync -avzO --no-perms --progress "${RSYNC_EXCLUDES[@]}" "${SCRIPT_DIR}/" "${REMOTE}:${REMOTE_DIR}/"
+    rsync -avzO --no-perms --progress -e "${RSYNC_SSH}" "${RSYNC_EXCLUDES[@]}" "${SCRIPT_DIR}/" "${REMOTE}:${REMOTE_DIR}/"
     echo "✓ Done — ${REMOTE}:${REMOTE_DIR}"
 
     if [[ ${#CHANGED_C_FILES[@]} -gt 0 ]]; then
@@ -181,7 +198,7 @@ if dir_diff; then
         done
         unset _s
         echo "→ Running daemon-reload..."
-        ssh "${REMOTE}" "sudo systemctl daemon-reload"
+        ssh "${SSH_OPTS[@]}" "${REMOTE}" "sudo systemctl daemon-reload"
         echo "✓ daemon-reload complete"
     fi
 fi

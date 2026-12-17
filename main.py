@@ -12,6 +12,7 @@ import time
 import pi3d
 
 from bluetooth import start_gamepad
+from bluetooth.constants import BUTTON_A, BUTTON_B, BUTTON_X, BUTTON_Y, LEFT_TRIGGER, RIGHT_TRIGGER
 from constants import TARGET_FPS, PUPIL_MIN, PUPIL_MAX, PUPIL_SMOOTH, PUPIL_IN, ControlMode, EYE_SET
 from pipeline import FramePipeline, FrameState
 
@@ -108,10 +109,13 @@ def main():
             frame_start = time.monotonic()
 
             if state.control_mode == ControlMode.MANUAL:
-                if state.controller_input.trigger_right:
-                    state.manual_pupil = max(PUPIL_MIN, state.manual_pupil - 1.0 / TARGET_FPS)
-                elif state.controller_input.trigger_left:
-                    state.manual_pupil = min(PUPIL_MAX, state.manual_pupil + 1.0 / TARGET_FPS)
+                _input = state.controller_input
+                # Triggers belong to the modifier while Y/A (lid rotation) or X/B (combos) is held
+                if not _input.any_held(BUTTON_A, BUTTON_Y, BUTTON_B, BUTTON_X):
+                    if RIGHT_TRIGGER in _input.held:
+                        state.manual_pupil = max(PUPIL_MIN, state.manual_pupil - 1.0 / TARGET_FPS)
+                    elif LEFT_TRIGGER in _input.held:
+                        state.manual_pupil = min(PUPIL_MAX, state.manual_pupil + 1.0 / TARGET_FPS)
                 pupil_value = state.manual_pupil
             else:
                 pupil_value = pipeline.hw.bonnet.channel[PUPIL_IN].value

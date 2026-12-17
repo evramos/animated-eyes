@@ -16,20 +16,15 @@ from constants import AUTO_BLINK, CRAZY_EYES, CONTROL_MODE, ControlMode, EyeSet,
 
 @dataclass
 class InputState:
-    """Raw button/axis signals written by the gamepad thread."""
-    wink_left:     bool = False
-    wink_right:    bool = False
-    dpad_left:     bool = False
-    dpad_right:    bool = False
-    dpad_up:       bool = False
-    dpad_down:     bool = False
-    button_a_held: bool = False
-    button_y_held: bool = False
-    button_x_held: bool = False
-    button_b_held: bool = False
-    trigger_left:  bool = False
-    trigger_right: bool = False
-    step_key_held: bool = False  # edge detection for KEYFRAME_STEP space press
+    """Buttons held as seen by the active mode, written by the gamepad thread.
+
+    Keyed by bluetooth.constants button names. Mode-gated buttons only register
+    if pressed while their mode is active, so this can differ from what is physically held.
+    """
+    held: set[str] = field(default_factory=set)
+
+    def any_held(self, *buttons: str) -> bool:
+        return any(b in self.held for b in buttons)
 
 
 @dataclass
@@ -49,6 +44,9 @@ class FrameState:
     time_to_next_blink: float       = 1.0
     control_mode:       ControlMode = CONTROL_MODE
     controller_input:   InputState  = field(default_factory=InputState)
+    step_key_held:      bool        = False    # edge detection for KEYFRAME_STEP space press
+    lid_edit:           bool        = False    # MANUAL: lids hold their adjusted pose until reset
+    lid_edit_dirty:     bool        = False    # pose changed since the last printout
     manual_x:           float       = 0.0   # current eye angle in MANUAL mode
     manual_y:           float       = 0.0
     manual_last_time:   float       = 0.0

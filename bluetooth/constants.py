@@ -2,6 +2,8 @@ from typing import Final
 
 AXIS_SPEED:     Final = 60.0  # degrees/sec while d-pad held
 AXIS_SPRING:    Final = 60.0  # degrees/sec return to center when released
+LID_ROT_SPEED:  Final = 15.0  # degrees/sec while adjusting lid rotation in MANUAL
+LID_ROT_LIMIT:  Final = 25.0  # max lid tilt in either direction while adjusting
 
 BUTTON_A:       Final = "buttonA"
 BUTTON_B:       Final = "buttonB"

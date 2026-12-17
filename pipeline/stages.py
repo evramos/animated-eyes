@@ -14,7 +14,11 @@ from dataclasses import dataclass
 
 import RPi.GPIO as GPIO
 
-from bluetooth.constants import AXIS_SPEED, AXIS_SPRING
+from bluetooth.constants import (
+    AXIS_SPEED, AXIS_SPRING, BUTTON_A, BUTTON_B, BUTTON_X, BUTTON_Y,
+    DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_UP, LEFT_SHOULDER, LEFT_TRIGGER,
+    LID_ROT_LIMIT, LID_ROT_SPEED, RIGHT_SHOULDER, RIGHT_TRIGGER,
+)
 from constants import *
 from diagnostics.debug_overlay import DebugOverlay
 from eye import EyeLidMesh, SequencePlayer, Eye, Eyes
@@ -88,21 +92,71 @@ def _blend_lid(t, n):
 
 
 _FLAT_LIDS = LidPose()   # zero rotation — lids ease back to this when no expression is active
+_LID_ADJUST_BUTTONS = (DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT,
+                       LEFT_TRIGGER, RIGHT_TRIGGER, LEFT_SHOULDER, RIGHT_SHOULDER)
 
 
 def _adc_to_angle(ch):
     return -30.0 + ch.value * 60.0
 
 
-def _adjust_lid_tracking(eye: Eye, pad_input, step: float):
-    if pad_input.dpad_up:
+def _adjust_lid_tracking(eye: Eye, held: set[str], step: float):
+    if DPAD_UP in held:
         eye.upper_tracking_pos = max(0.0, eye.upper_tracking_pos - step)
-    elif pad_input.dpad_down:
+    elif DPAD_DOWN in held:
         eye.upper_tracking_pos = min(1.0, eye.upper_tracking_pos + step)
-    if pad_input.dpad_left:
+    if DPAD_LEFT in held:
         eye.lower_tracking_pos = max(0.0, eye.lower_tracking_pos - step)
-    elif pad_input.dpad_right:
+    elif DPAD_RIGHT in held:
         eye.lower_tracking_pos = min(1.0, eye.lower_tracking_pos + step)
+
+
+def _adjust_lid_rotation(eye: Eye, held: set[str], step: float):
+    if LEFT_TRIGGER in held:
+        eye.upper_rot = max(-LID_ROT_LIMIT, eye.upper_rot - step)
+    elif RIGHT_TRIGGER in held:
+        eye.upper_rot = min(LID_ROT_LIMIT, eye.upper_rot + step)
+    if LEFT_SHOULDER in held:
+        eye.lower_rot = max(-LID_ROT_LIMIT, eye.lower_rot - step)
+    elif RIGHT_SHOULDER in held:
+        eye.lower_rot = min(LID_ROT_LIMIT, eye.lower_rot + step)
+
+
+def _lid_pose_json(eye: Eye) -> str:
+    return (f'"upper": [{round(eye.upper_tracking_pos, 2)}, {round(eye.upper_rot)}], '
+            f'"lower": [{round(eye.lower_tracking_pos, 2)}, {round(eye.lower_rot)}]')
+
+
+def _print_lid_pose(ctx: _StageCtx):
+    """Print the current lid pose as a line ready to paste into resources/expressions/."""
+    left, right = _lid_pose_json(ctx.eyes.left), _lid_pose_json(ctx.eyes.right)
+    if left == right:
+        print(f'"NEW_EXPRESSION": {{ {left} }},', flush=True)
+    else:
+        print(f'"NEW_EXPRESSION": {{ "left":  {{ {left} }},\n'
+              f'                    "right": {{ {right} }} }},', flush=True)
+
+
+def _edit_lids(ctx: _StageCtx, state: FrameState) -> bool:
+    """Apply MANUAL lid adjustments. Returns True while the edited pose should hold.
+
+    Y adjusts the right eye and A the left; holding both adjusts both. X and B block
+    adjusting, so the reset combo can't be undone by a button still held from adjusting.
+    """
+    con_inp = state.controller_input
+    if (con_inp.any_held(BUTTON_Y, BUTTON_A) and not con_inp.any_held(BUTTON_X, BUTTON_B)
+            and con_inp.any_held(*_LID_ADJUST_BUTTONS)):
+        state.lid_edit = state.lid_edit_dirty = True
+        weight_step = 0.5 / TARGET_FPS
+        rot_step    = LID_ROT_SPEED / TARGET_FPS
+        for button, eye in ((BUTTON_Y, ctx.eyes.right), (BUTTON_A, ctx.eyes.left)):
+            if button in con_inp.held:
+                _adjust_lid_tracking(eye, con_inp.held, weight_step)
+                _adjust_lid_rotation(eye, con_inp.held, rot_step)
+    elif state.lid_edit_dirty:
+        _print_lid_pose(ctx)
+        state.lid_edit_dirty = False
+    return state.lid_edit
 
 
 def _apply_axis(value: float, neg_held, pos_held, lid_mod, dt) -> float:
@@ -296,12 +350,12 @@ def update_eye_positions(ctx: _StageCtx, now: float, state: FrameState):
                 state.manual_last_time = now
 
                 _input = state.controller_input
-                _lid_mod = _input.button_a_held or _input.button_y_held
-                _frozen  = _input.button_x_held or _input.button_b_held
+                _lid_mod = _input.any_held(BUTTON_A, BUTTON_Y)
+                _frozen  = _input.any_held(BUTTON_X, BUTTON_B)
 
                 if not _frozen:
-                    state.manual_x = _apply_axis(state.manual_x, _input.dpad_left, _input.dpad_right, _lid_mod, dt)
-                    state.manual_y = _apply_axis(state.manual_y, _input.dpad_down, _input.dpad_up, _lid_mod, dt)
+                    state.manual_x = _apply_axis(state.manual_x, DPAD_LEFT in _input.held, DPAD_RIGHT in _input.held, _lid_mod, dt)
+                    state.manual_y = _apply_axis(state.manual_y, DPAD_DOWN in _input.held, DPAD_UP in _input.held, _lid_mod, dt)
 
                 ctx.eyes.left.current.x = state.manual_x
                 ctx.eyes.left.current.y = state.manual_y
@@ -310,9 +364,9 @@ def update_eye_positions(ctx: _StageCtx, now: float, state: FrameState):
             if ctx.seq:
                 if KEYFRAME_STEP:
                     pressed = GPIO.input(BLINK_PIN) == GPIO.LOW
-                    if pressed and not state.controller_input.step_key_held:
+                    if pressed and not state.step_key_held:
                         ctx.seq.step()
-                    state.controller_input.step_key_held = pressed
+                    state.step_key_held = pressed
                 ctx.seq.update(ctx.eyes.left, now)
 
         case ControlMode.RANDOM:
@@ -369,8 +423,11 @@ def update_blinks(ctx: _StageCtx, now: float, state: FrameState):
         duration = _start_blink_both(ctx, now)
         state.time_to_next_blink = duration * 3 + random.uniform(0.0, 4.0)
 
-    ctx.eyes.left.update_blink(WINK_L_PIN,  now, wink_held=state.controller_input.wink_left)
-    ctx.eyes.right.update_blink(WINK_R_PIN, now, wink_held=state.controller_input.wink_right)
+    # Shoulders adjust lid rotation instead of winking while Y/A is held
+    con_inp = state.controller_input
+    wink_ok = not con_inp.any_held(BUTTON_Y, BUTTON_A)
+    ctx.eyes.left.update_blink(WINK_L_PIN,  now, wink_held=wink_ok and LEFT_SHOULDER in con_inp.held)
+    ctx.eyes.right.update_blink(WINK_R_PIN, now, wink_held=wink_ok and RIGHT_SHOULDER in con_inp.held)
 
     if BLINK_PIN >= 0 and not KEYFRAME_STEP and GPIO.input(BLINK_PIN) == GPIO.LOW:
         _start_blink_both(ctx, now)
@@ -380,15 +437,19 @@ def update_lid_tracking(ctx: _StageCtx, state: FrameState):
     """Resolve lid tracking positions for both eyes.
 
     Priority (highest → lowest):
-        0. state.expression      — expression preview (B + triggers); influence = 1 until Feature 4
-        1. eyelid_tracking=True  — dynamic tracking from eye position
-        2. lid_weight authored   — interpolated scripted weights
-        3. lid_channels preview  — macOS dev keyboard channels
-        4. Fixed defaults        — 0.4 upper / 0.6 lower
+        1. state.expression      — expression preview (B + triggers), offset by gaze; influence = 1 until Feature 4
+        2. eyelid_tracking=True  — dynamic tracking from eye position
+        3. lid_weight authored   — interpolated scripted weights
+        4. lid_channels preview  — macOS dev keyboard channels
+        5. Fixed defaults        — 0.4 upper / 0.6 lower
 
     eyelid_tracking overrides lid_weight when both are set on a keyframe.
-    MANUAL Y/A hold still overrides everything, including an active expression.
+    A MANUAL lid edit overrides everything, including an active expression, until reset.
     """
+    # MANUAL lid edit — the eyes hold the pose themselves, so skip everything that would overwrite it.
+    if state.control_mode == ControlMode.MANUAL and _edit_lids(ctx, state):
+        return
+
     expr = ctx.expressions.get(state.expression) if state.expression else None
 
     # Lid rotation always eases — toward the expression's tilt, or back to flat when none is active
@@ -396,30 +457,26 @@ def update_lid_tracking(ctx: _StageCtx, state: FrameState):
         pose = expr.pose(side) if expr else _FLAT_LIDS
         eye.ease_lid_rotation(pose.upper_rot, pose.lower_rot)
 
-    # MANUAL lid override — Y/A + dpad adjusts right/left lid tracking directly.
-    # If EYELID_TRACKING is False (and no expression), return early so positions stay in place after release.
-    # Otherwise fall through so tracking / the expression resumes when buttons are released.
-    if state.control_mode == ControlMode.MANUAL:
-        _STEP = 0.5 / TARGET_FPS
-        con_inp = state.controller_input
-        if con_inp.button_y_held:
-            _adjust_lid_tracking(ctx.eyes.right, con_inp, _STEP)
-        if con_inp.button_a_held:
-            _adjust_lid_tracking(ctx.eyes.left, con_inp, _STEP)
-        if (con_inp.button_y_held or con_inp.button_a_held) or (not EYELID_TRACKING and expr is None):
-            return
-
-    # Expression weights — each eye gets its own pose, so asymmetric presets ignore MIRROR_LIDS
-    if expr is not None:
-        for side, eye in ((LEFT, ctx.eyes.left), (RIGHT, ctx.eyes.right)):
-            pose = expr.pose(side)
-            eye.ease_lid_weights(pose.upper_wt, pose.lower_wt)
+    # If EYELID_TRACKING is False (and no expression), positions stay in place in MANUAL.
+    if state.control_mode == ControlMode.MANUAL and not EYELID_TRACKING and expr is None:
         return
-
-    right_independent = state.crazy_eyes or not MIRROR_LIDS
 
     lid_weight  = ctx.seq.current_lid_weight if ctx.seq else None
     do_tracking = ctx.seq.eyelid_tracking    if ctx.seq else EYELID_TRACKING
+
+    # Expression weights — each eye gets its own pose, so asymmetric presets ignore MIRROR_LIDS.
+    # The pose is the resting position at center gaze; lids follow the eye from there.
+    if expr is not None:
+        # The right eye's position is only updated with crazy eyes; otherwise it shares the left eye's gaze
+        right_gaze = ctx.eyes.right if state.crazy_eyes else ctx.eyes.left
+        for side, eye, gaze in ((LEFT, ctx.eyes.left, ctx.eyes.left), (RIGHT, ctx.eyes.right, right_gaze)):
+            pose   = expr.pose(side)
+            offset = gaze.current.y / 60.0 * EXPRESSION_TRACKING if do_tracking else 0.0
+            eye.ease_lid_weights(max(0.0, min(pose.upper_wt - offset, 1.0)),
+                                 max(0.0, min(pose.lower_wt + offset, 1.0)))
+        return
+
+    right_independent = state.crazy_eyes or not MIRROR_LIDS
 
     if do_tracking:
         if ctx.lid_channels:

@@ -1,0 +1,10 @@
+{
+  "expressions": {
+    "TOOTHLESS": { "upper": [0.18, 25], "lower": [0.48, -25] },
+    "WHAT THE FUCK": {
+      "left":  { "upper": [0.31, -15], "lower": [0.5, 15] },
+      "right": { "upper": [0.72, 10], "lower": [0.5, 9] }
+    }
+    },"SUPER ANGRY": { "upper": [0.5, 25], "lower": [0.5, -25]
+  }
+}

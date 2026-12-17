@@ -41,6 +41,8 @@ def setup_bindings(listener: GamepadListener, state: FrameState, pipeline: Frame
             state.manual_y         = pipeline.eyes.left.current.y
             state.manual_last_time = 0.0
             state.manual_pupil     = state.current_pupil
+        state.lid_edit       = False
+        state.lid_edit_dirty = False
         state.control_mode = mode
         if mode == ControlMode.SCRIPTED and pipeline.seq.current_file:
             print(f"[mode] → {mode.name}  ({pipeline.seq.current_file})")
@@ -51,11 +53,12 @@ def setup_bindings(listener: GamepadListener, state: FrameState, pipeline: Frame
         """Return a callback that only fires when state.control_mode == mode."""
         return lambda: fn() if state.control_mode == mode else None
 
-    def bind_held(button, attr, mode=None):
-        _input = state.controller_input
-        press = _when(mode, lambda: setattr(_input, attr, True)) if mode else lambda: setattr(_input, attr, True)
-        listener.add_on_press  (button, press)
-        listener.add_on_release(button, lambda: setattr(_input, attr, False))
+    def bind_held(button, mode=None):
+        held = state.controller_input.held
+        press = lambda: held.add(button)
+        listener.add_on_press  (button, _when(mode, press) if mode else press)
+        # discard, not remove: a gated press never adds the button, but its release still fires
+        listener.add_on_release(button, lambda: held.discard(button))
 
     # ── Global — active in every mode ────────────────────────────────────────
     def _toggle_auto_blink():
@@ -72,16 +75,12 @@ def setup_bindings(listener: GamepadListener, state: FrameState, pipeline: Frame
     listener.add_combo({BUTTON_B, DPAD_RIGHT}, lambda: _switch_mode(ControlMode.SCRIPTED))
     listener.add_combo({BUTTON_B, DPAD_DOWN},  lambda: _switch_mode(ControlMode.TRACKING))
     listener.add_on_press(BUTTON_OPTIONS, _toggle_auto_blink)
-    bind_held(LEFT_SHOULDER,  "wink_left")
-    bind_held(RIGHT_SHOULDER, "wink_right")
-    bind_held(BUTTON_X, "button_x_held")
-    bind_held(BUTTON_B, "button_b_held")
+    bind_held(LEFT_SHOULDER)
+    bind_held(RIGHT_SHOULDER)
+    bind_held(BUTTON_X)
+    bind_held(BUTTON_B)
 
     # ── Eye set — active in every mode ───────────────────────────────────────
-
-    def _preset_count() -> int:
-        defn = pipeline.eye_sets[state.eye_set]
-        return len(defn.presets) or 1
 
     def _switch_eye_set(eye_set):
         state.eye_set = eye_set
@@ -94,18 +93,13 @@ def setup_bindings(listener: GamepadListener, state: FrameState, pipeline: Frame
     listener.add_combo({BUTTON_X, DPAD_LEFT},  lambda: _switch_eye_set(EyeSet.HYPNO))
     listener.add_combo({BUTTON_X, DPAD_RIGHT}, lambda: _switch_eye_set(EyeSet.RINGS))
 
-    def _next_preset():
-        n = _preset_count()
-        state.preset_index = (state.preset_index + 1) % n
+    def _cycle_eye_set_preset(step: int):
+        n = len(pipeline.eye_sets[state.eye_set].presets) or 1
+        state.preset_index = (state.preset_index + step) % n
         print(f"[preset] → {state.preset_index}")
 
-    def _prev_preset():
-        n = _preset_count()
-        state.preset_index = (state.preset_index - 1) % n
-        print(f"[preset] → {state.preset_index}")
-
-    listener.add_combo({BUTTON_X, RIGHT_TRIGGER},  _next_preset)
-    listener.add_combo({BUTTON_X, LEFT_TRIGGER},   _prev_preset)
+    listener.add_combo({BUTTON_X, RIGHT_TRIGGER}, lambda: _cycle_eye_set_preset(+1))
+    listener.add_combo({BUTTON_X, LEFT_TRIGGER},  lambda: _cycle_eye_set_preset(-1))
 
     # ── Expression preview — active in every mode ────────────────────────────
     # Slot 0 is None (normal lids), so cycling past either end returns to normal.
@@ -114,6 +108,7 @@ def setup_bindings(listener: GamepadListener, state: FrameState, pipeline: Frame
     def _cycle_expression(step: int):
         i = (_expressions.index(state.expression) + step) % len(_expressions)
         state.expression = _expressions[i]
+        state.lid_edit = False  # otherwise the held pose would hide the new expression
         print(f"[expr] → {state.expression or 'off'}  ({i}/{len(_expressions) - 1})")
 
     listener.add_combo({BUTTON_B, RIGHT_TRIGGER}, lambda: _cycle_expression(+1))
@@ -141,13 +136,21 @@ def setup_bindings(listener: GamepadListener, state: FrameState, pipeline: Frame
     listener.add_on_press(BUTTON_A, _when(ControlMode.SCRIPTED, lambda: pipeline.seq.cycle(+1)))
 
     # ── MANUAL — lid adjustment modifier (Y = right eye, A = left eye) ────────
-    bind_held(BUTTON_Y, "button_y_held", ControlMode.MANUAL)
-    bind_held(BUTTON_A, "button_a_held", ControlMode.MANUAL)
+    # While held: dpad adjusts lid weights, triggers/shoulders adjust upper/lower rotation.
+    # The pose stays until X + Y resets it.
+    def _reset_lid_edit():
+        state.lid_edit = False
+        print("[lid edit] reset")
 
-    bind_held(DPAD_LEFT,  "dpad_left",  ControlMode.MANUAL)
-    bind_held(DPAD_RIGHT, "dpad_right", ControlMode.MANUAL)
-    bind_held(DPAD_UP,    "dpad_up",    ControlMode.MANUAL)
-    bind_held(DPAD_DOWN,  "dpad_down",  ControlMode.MANUAL)
+    listener.add_combo({BUTTON_X, BUTTON_Y}, _when(ControlMode.MANUAL, _reset_lid_edit))
 
-    bind_held(LEFT_TRIGGER,  "trigger_left",  ControlMode.MANUAL)
-    bind_held(RIGHT_TRIGGER, "trigger_right", ControlMode.MANUAL)
+    bind_held(BUTTON_Y, ControlMode.MANUAL)
+    bind_held(BUTTON_A, ControlMode.MANUAL)
+
+    bind_held(DPAD_LEFT,  ControlMode.MANUAL)
+    bind_held(DPAD_RIGHT, ControlMode.MANUAL)
+    bind_held(DPAD_UP,    ControlMode.MANUAL)
+    bind_held(DPAD_DOWN,  ControlMode.MANUAL)
+
+    bind_held(LEFT_TRIGGER,  ControlMode.MANUAL)
+    bind_held(RIGHT_TRIGGER, ControlMode.MANUAL)
